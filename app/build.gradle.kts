@@ -18,11 +18,11 @@ android {
 
     signingConfigs {
         create("release") {
-            val keystorePath = System.getenv("KEYSTORE_PATH") ?: "../utho-debug.keystore"
+            val keystorePath = System.getenv("KEYSTORE_PATH") ?: ""
             storeFile = file(keystorePath)
-            storePassword = System.getenv("KEYSTORE_PASSWORD") ?: "utho1234"
-            keyAlias = System.getenv("KEY_ALIAS") ?: "utho"
-            keyPassword = System.getenv("KEY_PASSWORD") ?: "utho1234"
+            storePassword = System.getenv("KEYSTORE_PASSWORD") ?: ""
+            keyAlias = System.getenv("KEY_ALIAS") ?: ""
+            keyPassword = System.getenv("KEY_PASSWORD") ?: ""
         }
     }
 
@@ -30,7 +30,7 @@ android {
         release {
             // Use the real key when present (local or CI secret), otherwise
             // fall back to debug signing so CI still produces an installable APK.
-            signingConfig = if (file(System.getenv("KEYSTORE_PATH") ?: "../utho-debug.keystore").exists()) {
+            signingConfig = if (System.getenv("KEYSTORE_PATH")?.let { file(it).exists() } == true) {
                 signingConfigs.getByName("release")
             } else {
                 signingConfigs.getByName("debug")

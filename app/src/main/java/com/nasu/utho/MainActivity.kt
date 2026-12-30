@@ -9,11 +9,15 @@ import android.os.Vibrator
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -77,6 +81,9 @@ class Store(ctx: Context) {
     var tests by mutableStateOf(parseTests(p.getString("tests", "") ?: ""))
     var checksDate by mutableStateOf(p.getString("checksDate", "") ?: "")
     var checks by mutableStateOf((p.getString("checks", "") ?: "").split(",").filter { it.isNotEmpty() }.toSet())
+    var careful by mutableStateOf(p.getBoolean("careful", false))
+    var habitXpDate by mutableStateOf(p.getString("habitXpDate", "") ?: "")
+    var habitXp by mutableStateOf((p.getString("habitXp", "") ?: "").split(",").filter { it.isNotEmpty() }.toSet())
     var easier by mutableStateOf((p.getString("easier", "") ?: "").split(",").filter { it.isNotEmpty() }.toSet())
 
     fun save() {
@@ -88,6 +95,7 @@ class Store(ctx: Context) {
             .putString("logs", logs.joinToString(";") { "${it.date}|${it.type}|${it.mins}|${it.xp}" })
             .putString("tests", tests.joinToString(";") { "${it.date}|${it.push}|${it.squat}|${it.plank}|${it.wall}" })
             .putString("checksDate", checksDate).putString("checks", checks.joinToString(","))
+            .putBoolean("careful", careful).putString("habitXpDate", habitXpDate).putString("habitXp", habitXp.joinToString(","))
             .putString("easier", easier.joinToString(","))
             .apply()
     }
@@ -125,14 +133,17 @@ class Voice(private val ctx: Context, private val store: Store) {
     private var player: MediaPlayer? = null
     fun say(name: String) {
         if (!store.voice) return
+        try { player?.stop() } catch (e: Exception) { }
+        try { player?.release() } catch (e: Exception) { }
+        player = null
         try {
-            player?.stop(); player?.release()
             val id = ctx.resources.getIdentifier(name, "raw", ctx.packageName)
             if (id == 0) return
-            player = MediaPlayer.create(ctx, id)
-            player?.setOnCompletionListener { it.release() }
-            player?.start()
-        } catch (e: Exception) { /* voice is optional */ }
+            val mp = MediaPlayer.create(ctx, id) ?: return
+            player = mp
+            mp.setOnCompletionListener { it.release(); if (player === it) player = null }
+            mp.start()
+        } catch (e: Exception) { player = null }
     }
 }
 
@@ -253,7 +264,7 @@ fun GhostButton(text: String, color: Color = C.Muted, onClick: () -> Unit) {
 
 @Composable
 fun MuscleChips(ex: Exercise) {
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(vertical = 10.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(vertical = 10.dp)) {
         Box(Modifier.clip(RoundedCornerShape(50)).background(C.AmberBg).border(1.dp, Color(0xFF6B4D12), RoundedCornerShape(50)).padding(horizontal = 11.dp, vertical = 7.dp)) {
             Text("Target · ${ex.primary}", color = Color(0xFFFFD98A), fontSize = 12.sp, fontWeight = FontWeight.Bold)
         }
@@ -322,7 +333,7 @@ fun App(store: Store, voice: Voice) {
         Onboarding(store) { store.onboarded = true; store.startDay = LocalDate.now().toEpochDay(); store.mode = "bed"; store.energy = 2; store.save(); plan = "bed" }
         return
     }
-    if (plan != null) { Player(store, voice, plan!!) { plan = null }; return }
+    if (plan != null) { val safePlan = if (store.careful && plan != "bed" && plan != "posture") "bed" else plan!!; Player(store, voice, safePlan) { plan = null }; return }
     if (kegel) { KegelPlayer(store, voice) { kegel = false }; return }
     if (tutorial != null) { Tutorial(store, tutorial!!) { tutorial = null }; return }
 
@@ -367,7 +378,7 @@ fun App(store: Store, voice: Voice) {
 @Composable
 fun Onboarding(store: Store, onStart: () -> Unit) {
     var pain by remember { mutableStateOf<Boolean?>(null) }
-    Column(Modifier.fillMaxSize().padding(20.dp), verticalArrangement = Arrangement.Center) {
+    Column(Modifier.fillMaxSize().padding(20.dp).verticalScroll(androidx.compose.foundation.rememberScrollState()), verticalArrangement = Arrangement.Center) {
         Text("Utho.", fontSize = 30.sp, fontWeight = FontWeight.Black)
         Text("From bed\nto strong.", fontSize = 44.sp, fontWeight = FontWeight.Black, lineHeight = 46.sp, modifier = Modifier.padding(vertical = 14.dp))
         Text("Made for a lazy person, honestly. No gym, no equipment, no money, no guilt. You start lying down, for two minutes.", color = C.Muted, lineHeight = 24.sp)
@@ -390,7 +401,8 @@ fun Onboarding(store: Store, onStart: () -> Unit) {
             )
         }
         Spacer(Modifier.height(18.dp))
-        BigButton("Start Day 1 in bed →", onStart)
+        if (pain == null) Text("Answer the question above first.", color = C.Amber, fontWeight = FontWeight.Bold, modifier = Modifier.padding(bottom = 10.dp))
+        BigButton(if (pain == null) "Answer above to start" else "Start Day 1 in bed →") { if (pain != null) { store.careful = pain == true; onStart() } }
         Text("Free forever · offline · your data stays on your phone", color = C.Muted, fontSize = 13.sp,
             textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(top = 12.dp))
     }
@@ -459,13 +471,14 @@ fun TodayScreen(store: Store, startPlan: (String) -> Unit, goKegel: () -> Unit) 
         item { ModeCard(8, "Floor $rot", PLANS["floor$rot"]!!.desc, store.mode == "floor", rec == "floor") { store.mode = "floor"; store.save() } }
         item { ModeCard(22, "Strong $rot", PLANS["strong$rot"]!!.desc, store.mode == "strong", rec == "strong") { store.mode = "strong"; store.save() } }
         item {
+            if (store.careful && store.mode != "bed") Text("You told Utho to be careful. Stay with Bed Start and Posture until a doctor or physio clears harder training.", color = C.Amber, fontWeight = FontWeight.Bold, modifier = Modifier.padding(bottom = 10.dp))
             BigButton("Start ${if (store.mode == "bed") "in bed" else store.mode} →") {
-                startPlan(if (store.mode == "bed") "bed" else store.mode + rot)
+                startPlan(if (store.mode == "bed" || store.careful) "bed" else store.mode + rot)
             }
         }
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                StatCard("${streak(store)}", "day streak · rescue days count", Modifier.weight(1f))
+                StatCard("${streak(store)}", "day streak", Modifier.weight(1f))
                 StatCard("${store.logs.filter { it.date == today() }.sumOf { it.mins }} min", "moved today", Modifier.weight(1f))
             }
         }
@@ -476,7 +489,7 @@ fun TodayScreen(store: Store, startPlan: (String) -> Unit, goKegel: () -> Unit) 
                     "1. Two minutes counts. Full stop.",
                     "2. Never miss twice. Missed yesterday? Today is a 2-minute rescue.",
                     "3. Stop 2 reps before failure. Finish thinking you could do a bit more.",
-                    "4. Pain is information, not weakness. Tap It hurts and it swaps or stops."
+                    "4. Pain is information, not weakness. Tap It hurts and the session stops."
                 ).forEach { Text(it, color = C.Muted, modifier = Modifier.padding(top = 8.dp), lineHeight = 22.sp) }
             }
         }
@@ -610,11 +623,11 @@ fun FixScreen(store: Store, startPlan: (String) -> Unit, tutorial: (String) -> U
         "sun" to "Daylight outside for 5 minutes",
         "protein" to "Protein at every meal"
     )
-    if (store.checksDate != today()) { store.checksDate = today(); store.checks = emptySet() }
+    LaunchedEffect(today()) { if (store.checksDate != today()) { store.checksDate = today(); store.checks = emptySet(); store.save() } }
     LazyColumn(Modifier.fillMaxSize().padding(horizontal = 18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
             Text("Fix the\nphone hunch.", fontSize = 40.sp, fontWeight = FontWeight.Black, lineHeight = 42.sp)
-            Text("Lying and scrolling all day shortens hip flexors and chest, and switches off glutes and upper back. This reverses exactly that.",
+            Text("Lying and scrolling all day shortens hip flexors and chest, and switches off glutes and upper back. This works against exactly that, gently and over time.",
                 color = C.Muted, modifier = Modifier.padding(top = 10.dp), lineHeight = 23.sp)
         }
         item {
@@ -632,7 +645,11 @@ fun FixScreen(store: Store, startPlan: (String) -> Unit, tutorial: (String) -> U
             Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(C.Card)
                 .border(1.dp, C.Line, RoundedCornerShape(18.dp))
                 .clickable {
-                    if (!done) { store.checks = store.checks + id; store.xp += 5 } else store.checks = store.checks - id
+                    if (!done) {
+                        store.checks = store.checks + id
+                        if (store.habitXpDate != today()) { store.habitXpDate = today(); store.habitXp = emptySet() }
+                        if (id !in store.habitXp) { store.habitXp = store.habitXp + id; store.xp += 5 }
+                    } else store.checks = store.checks - id
                     store.save()
                 }.padding(15.dp),
                 horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -648,6 +665,13 @@ fun FixScreen(store: Store, startPlan: (String) -> Unit, tutorial: (String) -> U
                 Text("Weekly wall test", fontWeight = FontWeight.ExtraBold, fontSize = 18.sp)
                 Text("Stand with heels, butt, and upper back on a wall. Can the back of your head touch without lifting your chin? Photo from the side once a week, same spot.",
                     color = C.Muted, modifier = Modifier.padding(top = 8.dp), lineHeight = 23.sp)
+            }
+        }
+        if (store.careful) item {
+            Column(Modifier.clip(RoundedCornerShape(22.dp)).background(C.Card).border(1.dp, C.Amber, RoundedCornerShape(22.dp)).padding(18.dp)) {
+                Text("Careful mode is on", fontWeight = FontWeight.ExtraBold, fontSize = 18.sp)
+                Text("Utho keeps you on Bed Start and Posture. Turn this off only when pain is gone or a doctor or physio cleared harder training.", color = C.Muted, modifier = Modifier.padding(vertical = 10.dp), lineHeight = 22.sp)
+                GhostButton("I am cleared · turn off careful mode") { store.careful = false; store.save() }
             }
         }
         item {
@@ -698,6 +722,7 @@ fun KegelScreen(start: () -> Unit) {
 
 @Composable
 fun Tutorial(store: Store, exId: String, back: () -> Unit) {
+    BackHandler { back() }
     val ex = EXERCISES[exId] ?: return
     LazyColumn(Modifier.fillMaxSize().padding(18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         item {
@@ -730,9 +755,14 @@ fun buildQueue(planId: String): List<Step> {
     val base = mutableListOf<Step>()
     plan.items.forEach { (exId, sets) -> for (s in 1..sets) base.add(Step.Ex(exId, s, sets)) }
     if (!planId.startsWith("strong") && !planId.startsWith("floor")) return base
-    val rest = if (planId.startsWith("strong")) 75 else 40
+    val rest = if (planId.startsWith("strong")) 60 else 30
     val out = mutableListOf<Step>()
-    base.forEachIndexed { i, step -> out.add(step); if (i < base.size - 1) out.add(Step.Rest(rest)) }
+    base.forEachIndexed { i, step ->
+        out.add(step)
+        val next = base.getOrNull(i + 1)
+        if (next is Step.Ex && step is Step.Ex && next.exId != step.exId) out.add(Step.Rest(rest))
+        else if (next is Step.Ex && step is Step.Ex) out.add(Step.Rest(20))
+    }
     return out
 }
 
@@ -747,6 +777,9 @@ fun Player(store: Store, voice: Voice, planId: String, close: () -> Unit) {
     var left by remember { mutableIntStateOf(0) }
     var autoStart by remember { mutableStateOf(false) }
     var skipped by remember { mutableIntStateOf(0) }
+    var pausedFrom by remember { mutableStateOf("working") }
+    var completed by remember { mutableIntStateOf(0) }
+    BackHandler { close() }
     val startedAt = remember { System.currentTimeMillis() }
 
     DisposableEffect(Unit) {
@@ -755,6 +788,8 @@ fun Player(store: Store, voice: Voice, planId: String, close: () -> Unit) {
     }
 
     fun finishWorkout() {
+        val totalSets = queue.count { it is Step.Ex }
+        if (completed * 2 < totalSets) { phase = "finished"; return }
         val mins = maxOf(1, ((System.currentTimeMillis() - startedAt) / 60000).toInt())
         val earned = maxOf(10, plan.xp - skipped * 5)
         store.logs = store.logs + LogEntry(today(), planId, minOf(mins, plan.mins + 10), earned)
@@ -815,12 +850,20 @@ fun Player(store: Store, voice: Voice, planId: String, close: () -> Unit) {
                     if (left == 3) voice.say("three"); if (left == 2) voice.say("two"); if (left == 1) voice.say("one")
                 }
             }
-            phase = "done"; buzz(ctx, 250)
-            if (index < queue.size - 1) voice.say("stop_rest")
+            phase = "done"; completed++; buzz(ctx, 250)
+            if (queue.getOrNull(index + 1) !is Step.Rest && index < queue.size - 1) voice.say("set_done")
             delay(1500); advance(true)
         }
     }
 
+    if (phase == "hurt") {
+        Column(Modifier.fillMaxSize().padding(20.dp), verticalArrangement = Arrangement.Center) {
+            Text("Stop. Pain wins.", fontSize = 40.sp, fontWeight = FontWeight.Black)
+            Text("Session stopped. That exercise is marked easier, and Utho will keep you on gentle work. If pain is sharp, new, or keeps returning, see a doctor or physio before training again.", color = C.Muted, modifier = Modifier.padding(vertical = 14.dp), lineHeight = 24.sp)
+            BigButton("End session", close)
+        }
+        return
+    }
     if (phase == "finished") {
         Column(Modifier.fillMaxSize().padding(20.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
             Text("✓", fontSize = 76.sp, color = C.Mint)
@@ -833,7 +876,8 @@ fun Player(store: Store, voice: Voice, planId: String, close: () -> Unit) {
         return
     }
 
-    LazyColumn(Modifier.fillMaxSize().padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(Modifier.fillMaxSize()) {
+    LazyColumn(Modifier.weight(1f).padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 OutlinedButton(onClick = close, border = androidx.compose.foundation.BorderStroke(1.dp, C.Line)) { Text("← Leave", color = C.Text) }
@@ -864,11 +908,14 @@ fun Player(store: Store, voice: Voice, planId: String, close: () -> Unit) {
             val ex = EXERCISES[step.exId]!!
             val amt = scaled(store, ex)
             item {
-                Text("Exercise ${index + 1} of ${queue.size} · Set ${step.set} of ${step.sets} · ${ex.target}", color = C.Muted, fontSize = 13.sp)
+                Text("Exercise ${queue.take(index + 1).count { it is Step.Ex }} of ${queue.count { it is Step.Ex }} · Set ${step.set} of ${step.sets} · ${ex.target}", color = C.Muted, fontSize = 13.sp)
                 Text(ex.name, fontSize = 38.sp, fontWeight = FontWeight.Black, modifier = Modifier.padding(vertical = 6.dp))
                 Figure(step.exId)
                 MuscleChips(ex)
-                if (ex.unit == "reps") {
+                if (phase == "counting") {
+                    Text("Get ready · $count", fontSize = 44.sp, fontWeight = FontWeight.Black, color = C.Amber)
+                    Text("Starting in a moment. Get into position.", color = C.Muted, fontSize = 13.sp)
+                } else if (ex.unit == "reps") {
                     Text("$count / $amt reps", fontSize = 56.sp, fontWeight = FontWeight.Black)
                     Text("Voice counts each rep. Follow the count, slow and clean.", color = C.Muted, fontSize = 13.sp)
                 } else {
@@ -892,7 +939,7 @@ fun Player(store: Store, voice: Voice, planId: String, close: () -> Unit) {
                 Spacer(Modifier.height(10.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedButton(onClick = {
-                        store.easier = store.easier + step.exId; store.save(); skipped++; advance(false)
+                        store.easier = store.easier + step.exId; store.careful = true; store.save(); phase = "hurt"
                     }, modifier = Modifier.weight(1f).height(52.dp), border = androidx.compose.foundation.BorderStroke(1.dp, C.Line)) {
                         Text("It hurts", color = C.Red, fontWeight = FontWeight.Bold)
                     }
@@ -901,27 +948,31 @@ fun Player(store: Store, voice: Voice, planId: String, close: () -> Unit) {
                         Text("Skip", color = C.Text, fontWeight = FontWeight.Bold)
                     }
                 }
-                Spacer(Modifier.height(10.dp))
-                BigButton(
-                    when (phase) {
-                        "idle" -> "▶ Start set"
-                        "counting", "working" -> "❚❚ Pause"
-                        "paused" -> "▶ Resume"
-                        else -> "✓ Done"
-                    }
-                ) {
-                    when (phase) {
-                        "idle" -> phase = "counting"
-                        "counting", "working" -> phase = "paused"
-                        "paused" -> phase = "working"
-                    }
-                }
                 Steps(ex)
                 Spacer(Modifier.height(12.dp))
                 Details(ex)
                 Spacer(Modifier.height(24.dp))
             }
         }
+    }
+    if (step is Step.Ex) {
+        Column(Modifier.fillMaxWidth().background(Color(0xFF080A08)).padding(18.dp)) {
+            BigButton(
+                when (phase) {
+                    "idle" -> "▶ Start set"
+                    "counting", "working" -> "❚❚ Pause"
+                    "paused" -> "▶ Resume"
+                    else -> "✓ Done"
+                }
+            ) {
+                when (phase) {
+                    "idle" -> phase = "counting"
+                    "counting", "working" -> { pausedFrom = phase; phase = "paused" }
+                    "paused" -> phase = pausedFrom
+                }
+            }
+        }
+    }
     }
 }
 
@@ -941,18 +992,30 @@ fun KegelPlayer(store: Store, voice: Voice, close: () -> Unit) {
     var left by remember { mutableIntStateOf(seq[0].sec) }
     var paused by remember { mutableStateOf(false) }
     var finished by remember { mutableStateOf(false) }
+    var kSkips by remember { mutableIntStateOf(0) }
     val startedAt = remember { System.currentTimeMillis() }
+    BackHandler { close() }
+    DisposableEffect(Unit) {
+        (ctx as? MainActivity)?.keepScreenOn(true)
+        onDispose { (ctx as? MainActivity)?.keepScreenOn(false) }
+    }
 
-    LaunchedEffect(index, paused) {
-        if (paused || finished) return@LaunchedEffect
+    LaunchedEffect(index) {
+        if (finished) return@LaunchedEffect
         val st = seq.getOrNull(index) ?: return@LaunchedEffect
         left = st.sec
         voice.say(if (st.on) "squeeze" else "relax"); buzz(ctx, if (st.on) 90 else 40)
-        while (left > 0) { delay(1000); if (!paused) left-- }
+        while (left > 0) {
+            delay(250)
+            if (!paused) { delay(750); if (!paused) left-- }
+        }
         if (index >= seq.size - 1) {
             val mins = maxOf(1, ((System.currentTimeMillis() - startedAt) / 60000).toInt())
-            store.logs = store.logs + LogEntry(today(), "kegel", mins, 25)
-            store.xp += 25; store.save(); voice.say("workout_done"); buzz(ctx, 300)
+            if (kSkips <= seq.size / 4) {
+                store.logs = store.logs + LogEntry(today(), "kegel", mins, 25)
+                store.xp += 25; store.save()
+            }
+            voice.say("workout_done"); buzz(ctx, 300)
             finished = true
         } else index++
     }
@@ -994,11 +1057,11 @@ fun KegelPlayer(store: Store, voice: Voice, close: () -> Unit) {
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             OutlinedButton(onClick = { paused = !paused }, modifier = Modifier.weight(1f).height(52.dp),
                 border = androidx.compose.foundation.BorderStroke(1.dp, C.Line)) { Text(if (paused) "▶ Resume" else "❚❚ Pause", color = C.Text, fontWeight = FontWeight.Bold) }
-            OutlinedButton(onClick = { if (index < seq.size - 1) index++ }, modifier = Modifier.weight(1f).height(52.dp),
+            OutlinedButton(onClick = { if (index < seq.size - 1) { kSkips++; index++ } }, modifier = Modifier.weight(1f).height(52.dp),
                 border = androidx.compose.foundation.BorderStroke(1.dp, C.Line)) { Text("Skip", color = C.Text, fontWeight = FontWeight.Bold) }
         }
         Spacer(Modifier.height(10.dp))
-        BigButton("Next →") { if (index < seq.size - 1) index++ }
+        BigButton("Next →") { if (index < seq.size - 1) { kSkips++; index++ } }
     }
 }
 
@@ -1063,8 +1126,13 @@ fun YouScreen(store: Store, voice: Voice) {
                     }
                 Spacer(Modifier.height(14.dp))
                 BigButton("Save test") {
-                    store.tests = store.tests + TestEntry(today(), push.toIntOrNull() ?: 0, squat.toIntOrNull() ?: 0, plank.toIntOrNull() ?: 0, wall.toIntOrNull() ?: 0)
-                    store.xp += 30; store.save()
+                    val vals = listOf(push, squat, plank, wall).map { it.toIntOrNull() }
+                    if (vals.all { it != null && it >= 0 } && vals.any { (it ?: 0) > 0 }) {
+                        val firstThisMonth = store.tests.none { it.date.startsWith(today().substring(0, 7)) }
+                        store.tests = store.tests + TestEntry(today(), vals[0]!!, vals[1]!!, vals[2]!!, vals[3]!!)
+                        if (firstThisMonth) store.xp += 30
+                        store.save()
+                    }
                 }
             }
         }
@@ -1097,8 +1165,10 @@ fun YouScreen(store: Store, voice: Voice) {
                         Text("Daily nudges", fontWeight = FontWeight.ExtraBold, fontSize = 18.sp)
                         Text("Gentle reminders at ${store.remind1} and ${store.remind2}.", color = C.Muted, fontSize = 13.sp)
                     }
+                    val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
                     Switch(checked = store.reminders, onCheckedChange = {
                         store.reminders = it; store.save(); Reminders.schedule(ctx, it, store.remind1, store.remind2)
+                        if (it && android.os.Build.VERSION.SDK_INT >= 33) notifLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
                     })
                 }
             }
